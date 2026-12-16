@@ -1,0 +1,81 @@
+name: Secure Multi-Stage CI/CD Pipeline
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  # Stage 1: Static Code Analysis & Security Scanning
+  lint-and-security:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Flake8 (Code Quality Check)
+        run: flake8 app.py test_app.py --max-line-length=100
+
+      - name: Run Bandit (Security Vulnerability Scan)
+        run: bandit -r app.py
+
+  # Stage 2: Automated Unit Testing
+  test:
+    needs: lint-and-security
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Pytest Unit Tests
+        run: pytest -v
+
+  # Stage 3: Production Deployment to Render (runs only on push to main)
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render Production Deployment
+        run: |
+          if [ -z "${{ secrets.RENDER_DEPLOY_HOOK }}" ]; then
+            echo "RENDER_DEPLOY_HOOK secret is not set!"
+            exit 1
+          fi
+          curl -f -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}"
+
+  # Stage 4: Real-Time Build & Deployment Notification
+  notify:
+    needs: deploy
+    if: always() && needs.deploy.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Notification to Discord / Slack
+        run: |
+          if [ -z "${{ secrets.NOTIFY_WEBHOOK }}" ]; then
+            echo "NOTIFY_WEBHOOK secret is not set. Skipping notification."
+            exit 0
+          fi
+          STATUS="${{ needs.deploy.result }}"
+          MESSAGE="CI/CD Pipeline Status: ${STATUS^^} | Repo: ${{ github.repository }} | Commit: ${{ github.sha }}"
+          curl -H "Content-Type: application/json" \
+               -X POST \
+               -d "{\"content\": \"${MESSAGE}\", \"text\": \"${MESSAGE}\"}" \
+               "${{ secrets.NOTIFY_WEBHOOK }}"
